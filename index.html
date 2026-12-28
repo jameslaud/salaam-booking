@@ -37,7 +37,7 @@ dialog{border:0;border-radius:12px;padding:20px;width:min(360px,92vw);color:inhe
 dialog::backdrop{background:#0006}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
 .chips span{background:#fcf0c2;border-radius:6px;padding:2px 8px;font-size:.85rem}
-textarea{width:100%;font:inherit;padding:8px;margin-top:8px}
+input,textarea{width:100%;font:inherit;padding:8px;margin-top:8px}
 .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 [hidden]{display:none!important}
 </style>
@@ -80,7 +80,8 @@ const pretty = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB',
 
 const selected = new Set();
 let cal, month, first, mine = null;
-const canBook = () => cal.invited && !!mine;
+const known = () => cal.invited && !!mine;
+const canBook = () => known() || !!cal.openBooking;
 
 function render() {
   const [y, m] = month.split('-').map(Number);
@@ -100,7 +101,7 @@ function render() {
     const info = cal.days[date] || { taken: 0, names: [] };
     const left = cal.capacity - info.taken;
     const open = date >= cal.firstDate && date > cal.today && !cal.closed.includes(date);
-    const own = canBook() ? mine.items.filter((i) => i.date === date) : [];
+    const own = mine ? mine.items.filter((i) => i.date === date) : [];
     const waiting = own.find((i) => i.status === 'pending');
     const confirmed = own.find((i) => ['confirmed', 'approved'].includes(i.status));
     let style = '', label = left < 1 ? 'Full' : `${left} left`, action = null;
@@ -112,7 +113,7 @@ function render() {
       if (selected.has(date)) { style = 'chosen'; label = '✓ Chosen'; }
       action = () => { selected.has(date) ? selected.delete(date) : selected.add(date); render(); };
     }
-    const names = canBook() ? info.names : [];
+    const names = mine ? info.names : [];
     const cell = el('button', { className: `day ${style}`, disabled: !action, onclick: action },
       el('b', {}, String(d)), ...names.map((n) => el('span', { className: 'name' }, n)), el('span', {}, label));
     cell.setAttribute('aria-label', `${pretty(date)}, ${label}`);
@@ -122,7 +123,7 @@ function render() {
   $('calendar').replaceChildren(...cells);
   $('book').hidden = !canBook() || !selected.size;
   $('book').textContent = `Book ${selected.size} day${selected.size === 1 ? '' : 's'}`;
-  $('notes').replaceChildren(...(canBook() ? mine.items : []).filter((i) => i.status === 'rejected' && i.date > cal.today)
+  $('notes').replaceChildren(...(mine ? mine.items : []).filter((i) => i.status === 'rejected' && i.date > cal.today)
     .map((i) => el('p', {}, `${pretty(i.date)} was not accepted${i.reason ? ': ' + i.reason : ''}`)));
 }
 
@@ -137,11 +138,18 @@ function askSend() {
   const dates = [...selected].sort();
   const notes = el('textarea', { maxLength: 1000, rows: 3, ariaLabel: 'Note' });
   const error = el('p', { role: 'alert' });
+  const field = (label, type, maxLength) => el('input', { type, maxLength, placeholder: label, ariaLabel: label, required: true });
+  const name = field('Full name', 'text', 100), email = field('Email', 'email', 255);
+  const who = known() ? [el('p', {}, 'Booking as ', el('b', {}, mine.name))] : [name, email];
   const send = button('Send', async () => {
+    if (!known() && (!name.value.trim() || !email.value.trim() || !email.checkValidity())) {
+      error.textContent = 'Enter your full name and a valid email.';
+      return;
+    }
     send.disabled = true;
     send.textContent = 'Sending…';
     try {
-      const out = await api('book', { name: '', email: '', website: '', notes: notes.value, dates });
+      const out = await api('book', { name: known() ? '' : name.value.trim(), email: known() ? '' : email.value.trim(), website: '', notes: notes.value, dates });
       selected.clear();
       if (out.ref && !key().code) history.replaceState(null, '', '#r=' + out.ref);
       show('Sent to Meriem', [el('p', {}, 'Your days show as ', el('b', {}, 'Waiting'), ' until she confirms. Check your email.')],
@@ -155,7 +163,7 @@ function askSend() {
   }, 'primary');
   show('Book these days?', [
     el('div', { className: 'chips' }, ...dates.map((d) => el('span', {}, pretty(d)))),
-    el('p', {}, 'Booking as ', el('b', {}, mine.name)),
+    ...who,
     el('details', {}, el('summary', {}, 'Add a note'), notes), error,
   ], [button('Back', close), send]);
 }
