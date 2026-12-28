@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Salaam Britain · Book your days</title>
+<style>
+body{margin:0 auto;max-width:720px;padding:16px;font:16px/1.5 system-ui,sans-serif;background:#faf7f2;color:#1f2430}
+h1{border-bottom:6px solid #E5B403;padding-bottom:8px}
+.days{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}
+.day{background:#fff;border:1px solid #e3ded5;border-radius:8px;padding:8px}
+.day:has(:checked){background:#fcf0c2;border-color:#E5B403}
+.day small{display:block;color:#646a76}
+input:not([type=checkbox]),textarea{box-sizing:border-box;width:100%;padding:8px;font:inherit;margin-bottom:8px}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:8px}
+button:disabled{opacity:.5}
+button{font:inherit;padding:8px 16px;border:1px solid #c99d00;border-radius:8px;background:#E5B403;cursor:pointer}
+.hp{position:absolute;left:-9999px}
+#msg{position:sticky;top:0;background:#1f2430;color:#fff;padding:8px 12px;border-radius:8px}
+#msg:empty{display:none}
+</style>
+</head>
+<body>
+<h1>Book your presenting days</h1>
+<p id="msg" role="status"></p>
+<section id="mine"></section>
+<form id="form">
+  <div class="bar"><button type="button" id="prev" aria-label="Previous month">‹</button><h2 id="month">Loading…</h2><button type="button" id="next" aria-label="Next month">›</button></div>
+  <div class="days" id="calendar"></div>
+  <p id="count"></p>
+  <div id="who">
+    <h2>Your details</h2>
+    <input name="name" placeholder="Full name" aria-label="Full name" maxlength="100">
+    <input name="email" type="email" placeholder="Email" aria-label="Email" maxlength="255">
+  </div>
+  <textarea name="notes" placeholder="Notes (optional)" aria-label="Notes" maxlength="1000"></textarea>
+  <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+  <button id="send">Request these days</button>
+</form>
+<script src="config.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const form = $('form');
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+const key = () => {
+  const h = new URLSearchParams(location.hash.slice(1));
+  return { code: h.get('p') || '', ref: h.get('r') || '' };
+};
+// A plain-text body avoids a CORS preflight, which Apps Script cannot answer.
+async function api(action, data = {}) {
+  const res = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ action, ...key(), ...data }) });
+  const out = await res.json();
+  if (!out.ok) throw new Error(out.message);
+  return out;
+}
+const pretty = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB',
+  { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+
+const selected = new Set();
+let cal, month, first;
+
+function render() {
+  const [y, m] = month.split('-').map(Number);
+  $('month').textContent = new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-GB',
+    { timeZone: 'UTC', month: 'long', year: 'numeric' });
+  $('prev').disabled = month <= first;
+  const days = [];
+  for (let d = 1; d <= new Date(Date.UTC(y, m, 0)).getUTCDate(); d++) {
+    const date = `${month}-${String(d).padStart(2, '0')}`;
+    const weekday = new Date(date + 'T12:00:00Z').getUTCDay();
+    if (date < cal.firstDate || date <= cal.today || !cal.weekdays.includes(weekday) || cal.closed.includes(date)) continue;
+    const info = cal.days[date] || { taken: 0, names: [] };
+    const left = cal.capacity - info.taken;
+    days.push(el('label', { className: 'day' },
+      el('input', { type: 'checkbox', checked: selected.has(date), disabled: left < 1,
+        onchange: (e) => { e.target.checked ? selected.add(date) : selected.delete(date); count(); } }),
+      ' ' + pretty(date),
+      el('small', {}, left < 1 ? 'Full' : `${left} places left`),
+      el('small', {}, info.names.join(', '))));
+  }
+  $('calendar').replaceChildren(...days);
+  count();
+}
+const count = () => { $('count').textContent = `${selected.size} day(s) chosen`; };
+function move(n) {
+  const [y, m] = month.split('-').map(Number);
+  month = new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7);
+  render();
+}
+$('prev').onclick = () => move(-1);
+$('next').onclick = () => move(1);
+
+async function load() {
+  cal = await api('calendar');
+  $('who').hidden = cal.invited;
+  form.hidden = !cal.invited && !cal.openBooking;
+  first = (cal.firstDate > cal.today ? cal.firstDate : cal.today).slice(0, 7);
+  month = month || first;
+  render();
+
+  const k = key();
+  if (!k.code && !k.ref) return $('mine').replaceChildren();
+  const mine = await api('mine');
+  $('mine').replaceChildren(el('h2', {}, `${mine.name}, your days`),
+    ...mine.items.map((i) => el('p', {}, `${pretty(i.date)}: ${i.status} `,
+      ...(i.status === 'pending' ? [el('button', { type: 'button', onclick: () => run(async () => {
+        await api('withdraw', { id: i.id });
+        await load();
+      }) }, 'Withdraw')] : []))));
+}
+
+async function run(task) {
+  $('msg').textContent = 'Please wait…';
+  try { $('msg').textContent = (await task()) || ''; }
+  catch (err) { $('msg').textContent = err.message; }
+}
+
+form.onsubmit = (e) => {
+  e.preventDefault();
+  const data = new FormData(form);
+  $('send').disabled = true;
+  run(async () => {
+    const out = await api('book', { ...Object.fromEntries(data), dates: [...selected].sort() });
+    form.reset();
+    selected.clear();
+    if (out.ref) history.replaceState(null, '', '#r=' + out.ref);
+    await load();
+    return 'Request sent. Check your email.';
+  }).finally(() => { $('send').disabled = false; });
+};
+onhashchange = () => run(load);
+run(load);
+</script>
+</body>
+</html>
