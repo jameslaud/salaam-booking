@@ -48,8 +48,8 @@ textarea{width:100%;font:inherit;padding:8px;margin-top:8px}
   <div id="intro"></div>
   <p id="msg" role="status"></p>
   <div class="cal">
-    <div class="bar"><button id="prev" aria-label="Previous month">‹</button><h2 id="month">Loading…</h2><button id="next" aria-label="Next month">›</button></div>
-    <div class="grid" id="calendar"></div>
+    <div class="bar"><button id="prev" aria-label="Previous month">‹</button><h2 id="month">&nbsp;</h2><button id="next" aria-label="Next month">›</button></div>
+    <div class="grid" id="calendar"><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div><div class="day off"></div></div>
     <div class="legend"><span><i style="border:2px dashed #3b5ea8"></i>Waiting</span><span><i style="border:2px solid #17695a"></i>Your confirmed day</span><span><i style="background:#ddd9d0"></i>Full or closed</span></div>
     <div id="notes"></div>
   </div>
@@ -163,20 +163,32 @@ function askSend() {
 function askWithdraw(item) {
   show('Withdraw this day?', [el('p', {}, pretty(item.date))], [
     button('Keep it', close),
-    button('Withdraw', () => { close(); run(async () => { await api('withdraw', { id: item.id }); await load(); }); }, 'primary'),
+    button('Withdraw', () => { close(); run(async () => { await api('withdraw', { id: item.id }); await load(); }, 'Withdrawing…'); }, 'primary'),
   ]);
 }
 
-async function load() {
-  cal = await api('calendar');
-  const k = key();
-  mine = k.code || k.ref ? await api('mine') : null;
+function apply(data) {
+  ({ cal, mine } = data);
   first = (cal.firstDate > cal.today ? cal.firstDate : cal.today).slice(0, 7);
-  month = month || first;
+  month = month && month > first ? month : first;
   render();
 }
-async function run(task) {
-  $('msg').textContent = 'Please wait…';
+async function load() {
+  const k = key();
+  const store = 'salaam:' + location.hash;
+  // Show the last saved calendar at once, then replace it with fresh data.
+  if (!cal) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(store));
+      if (saved) { apply(saved); $('msg').textContent = ''; }
+    } catch {}
+  }
+  const [fresh, own] = await Promise.all([api('calendar'), k.code || k.ref ? api('mine') : null]);
+  apply({ cal: fresh, mine: own });
+  try { localStorage.setItem(store, JSON.stringify({ cal, mine })); } catch {}
+}
+async function run(task, wait = '') {
+  $('msg').textContent = wait;
   try { await task(); $('msg').textContent = ''; }
   catch (err) { $('msg').textContent = err.message; if (cal) render(); }
 }
@@ -189,7 +201,7 @@ function move(n) {
 $('prev').onclick = () => move(-1);
 $('next').onclick = () => move(1);
 $('book').onclick = askSend;
-onhashchange = () => { selected.clear(); run(load); };
+onhashchange = () => { selected.clear(); cal = null; mine = null; run(load); };
 run(load);
 </script>
 </body>
